@@ -54,7 +54,7 @@ export const About: FC = () => {
         {
             label: "GitHub",
             icon: <SiGithub />,
-            link: "https://github.com/Starkka15/junkstore",
+            link: "https://github.com/Starkka15/GameVault",
             buttonText: "Report Issues",
         },
         {

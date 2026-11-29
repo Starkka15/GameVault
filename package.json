@@ -1,6 +1,6 @@
 {
   "name": "GameVault",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "type": "module",
   "description": "An open and extensible multi-store game launcher for Steam Deck. Access Epic, GOG, Amazon, and itch.io games directly from Game Mode.",
   "scripts": {
@@ -25,9 +25,9 @@
   "author": "Starkka15",
   "license": "BSD-3-Clause",
   "bugs": {
-    "url": "https://github.com/Starkka15/junkstore/issues"
+    "url": "https://github.com/Starkka15/GameVault/issues"
   },
-  "homepage": "https://github.com/Starkka15/junkstore#readme",
+  "homepage": "https://github.com/Starkka15/GameVault#readme",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",
     "@decky/ui": "^4.11.0",

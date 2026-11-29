@@ -554,12 +554,11 @@ class Helper:
                 if data["action"] == "self_update":
                     download_url = data.get("download_url", "")
                     sudo_password = data.get("sudo_password", "")
-                    # Only allow updates from our GitHub repo. The repo was renamed
-                    # junkstore -> GameVault, so asset URLs now carry the GameVault name;
-                    # accept both (plus the upstream ebenbruyns repo).
+                    # Only allow updates from our GitHub repo (plus the upstream
+                    # ebenbruyns repo). The old Starkka15/junkstore name is no longer
+                    # trusted: it only resolves through GitHub's rename redirect.
                     trusted = (
                         "github.com/Starkka15/GameVault" in download_url
-                        or "github.com/Starkka15/junkstore" in download_url
                         or "github.com/ebenbruyns/junkstore" in download_url
                     )
                     if download_url and trusted:
@@ -851,7 +850,7 @@ class Plugin:
                 data = json.load(f)
             current_version = data.get("version", "0.0.0")
 
-            api_url = "https://api.github.com/repos/Starkka15/junkstore/releases/latest"
+            api_url = "https://api.github.com/repos/Starkka15/GameVault/releases/latest"
             async with aiohttp.ClientSession(
                 connector=aiohttp.TCPConnector(ssl=_make_ssl_context())
             ) as session:
