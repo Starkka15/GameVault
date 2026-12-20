@@ -1,10 +1,14 @@
 import { Section, KeyValuePair } from "../Types/Types";
-import { ButtonItem, PanelSectionRow, quickAccessMenuClasses } from "@decky/ui";
+import { ButtonItem, PanelSectionRow, quickAccessControlsClasses, quickAccessMenuClasses } from "@decky/ui";
 import { RiArrowDownSFill, RiArrowUpSFill } from "react-icons/ri";
 import { FieldEditor } from "./FieldEditor";
 import { FC, useEffect, useState } from "react";
 
 export const sectionEditorFieldRoot = 'section-editor-field-editors';
+
+// The title class moved from the menu module to the controls module on newer clients.
+const panelSectionTitle = (quickAccessMenuClasses as Record<string, string | undefined> | undefined)?.PanelSectionTitle
+    ?? (quickAccessControlsClasses as Record<string, string | undefined> | undefined)?.PanelSectionTitle;
 
 interface SectionEditorProps {
     section: Section;
@@ -41,7 +45,7 @@ export const SectionEditor: FC<SectionEditorProps> = ({ section, updateHelpText,
         >
             <div style={{ display: 'contents' }}>
                 <ButtonItem
-                    label={<div className={quickAccessMenuClasses.PanelSectionTitle} style={{ padding: 0 }}>{`[${section.Name}]`}</div>}
+                    label={<div className={panelSectionTitle} style={{ padding: 0 }}>{`[${section.Name}]`}</div>}
                     onClick={() => setCollapsed(!collapsed)}
                 >
                     {collapsed ? <RiArrowDownSFill /> : <RiArrowUpSFill />}

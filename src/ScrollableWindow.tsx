@@ -1,5 +1,10 @@
-import { Focusable, ModalPosition, GamepadButton, ScrollPanelGroup, gamepadDialogClasses, scrollPanelClasses, FooterLegendProps } from "@decky/ui";
+import { Focusable, GamepadButton, ScrollPanelGroup, gamepadDialogClasses, scrollPanelClasses, FooterLegendProps } from "@decky/ui";
 import { FC, ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { cssRule } from "./staticClasses";
+
+// Older clients have a ScrollPanel class; newer ones only keep the per-axis classes.
+const scrollClassNames = (scrollPanelClasses ?? {}) as Record<string, string | undefined>;
+const scrollPanel = scrollClassNames.ScrollPanel ?? scrollClassNames.ScrollY;
 
 export interface ScrollableWindowProps extends FooterLegendProps {
     height: string;
@@ -62,16 +67,9 @@ export const ScrollableWindow: FC<ScrollableWindowProps> = ({ height, fadeAmount
 			bottom: 0;
 			padding: 0;
 		  }
-		  .modal-position-container .${scrollPanelClasses.ScrollPanel}::-webkit-scrollbar {
-			display: initial !important;
-			width: ${barWidth};
-		  }
-		  .modal-position-container .${scrollPanelClasses.ScrollPanel}::-webkit-scrollbar-thumb {
-			border: 0;
-		  }
-		  .modal-position-container .${scrollPanelClasses.ScrollPanel}.gpfocuswithin::-webkit-scrollbar-thumb {
-			background-color: currentColor;
-		  }
+		  ${cssRule(['.modal-position-container .', scrollPanel, '::-webkit-scrollbar'], `display: initial !important; width: ${barWidth};`)}
+		  ${cssRule(['.modal-position-container .', scrollPanel, '::-webkit-scrollbar-thumb'], 'border: 0;')}
+		  ${cssRule(['.modal-position-container .', scrollPanel, '.gpfocuswithin::-webkit-scrollbar-thumb'], 'background-color: currentColor;')}
           `}
             </style>
             <div
@@ -81,15 +79,11 @@ export const ScrollableWindow: FC<ScrollableWindowProps> = ({ height, fadeAmount
                     height: height,
                     WebkitMask: `linear-gradient(to right , transparent, transparent calc(100% - ${barWidth}), white calc(100% - ${barWidth})), linear-gradient(to bottom, transparent, black ${fade}, black calc(100% - ${fade}), transparent 100%)`
                 }}>
-                {isOverflowing ? (
-                    <ModalPosition key={'scrollable-window-modal-position'}>
-                        {panel}
-                    </ModalPosition>
-                ) : (
-                    <div className={`${gamepadDialogClasses.ModalPosition} ${gamepadDialogClasses.WithStandardPadding} Panel`} key={'modal-position'}>
-                        {panel}
-                    </div>
-                )}
+                {/* Plain element with Steam's classes: the ModalPosition component that @decky/ui
+                    finds on newer clients is a portal modal and renders nothing here. */}
+                <div className={`${gamepadDialogClasses.ModalPosition} ${gamepadDialogClasses.WithStandardPadding} Panel`} key={'modal-position'}>
+                    {panel}
+                </div>
             </div>
         </>
     );

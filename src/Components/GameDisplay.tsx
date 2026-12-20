@@ -381,8 +381,25 @@ const MarqueeImage: FC<MarqueeImageProps> = ({ src, onLoad }) => {
         />;
 };
 
+// Older clients build Focusable with forwardRef, so its render can be patched to reach
+// the navigation node. Newer clients (React 19) make it a plain function component with
+// nothing to patch; there the mounted element is focused instead.
+const focusableHasRender = typeof (Focusable as any)?.render === 'function';
+
 const FocusOnMount: FC<FocusableProps> = (props) => {
     const [shouldFocus, setShouldFocus] = useState(true);
+    const elementRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (focusableHasRender) return;
+        const target = elementRef.current?.querySelector<HTMLElement>('button, [tabindex]') ?? elementRef.current;
+        target?.focus();
+    }, []);
+
+    if (!focusableHasRender) {
+        return <Focusable ref={elementRef} {...props} />;
+    }
+
     const focusable = <Focusable {...props} />;
 
     if (shouldFocus) {

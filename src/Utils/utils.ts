@@ -11,7 +11,7 @@ export function gameIDFromAppID(appid: number) {
     let game = appStore.GetAppOverviewByAppID(appid);
 
     if (game) {
-        return game.m_gameid;
+        return (game as { m_gameid?: string }).m_gameid ?? game.gameid;
     } else {
         return -1;
     }

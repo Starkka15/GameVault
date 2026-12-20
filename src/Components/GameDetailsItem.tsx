@@ -69,7 +69,7 @@ export const GameDetailsItem: FC<GameDetailsItemProperties> = ({ shortname, init
     }, [shortname]);
 
     useEffect(() => {
-        const dispose = reaction(() => SteamUIStore.WindowStore.GamepadUIMainWindowInstance?.LocationPathName, closeModal);
+        const dispose = reaction(() => (SteamUIStore.WindowStore.GamepadUIMainWindowInstance as { LocationPathName?: string } | undefined)?.LocationPathName, closeModal);
         onInit();
         return dispose;
     }, []);

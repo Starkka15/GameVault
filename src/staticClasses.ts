@@ -1,3 +1,4 @@
+import * as deckyUi from "@decky/ui";
 import { findClassModule } from "@decky/ui";
 
 type SteamSpinnerClasses = Record<
@@ -189,10 +190,36 @@ type FocusRingClasses = Record<
     string
 >;
 
-export const steamSpinnerClasses = findClassModule(m => !!m['SpinnerLoaderContainer']) as SteamSpinnerClasses;
-export const footerClasses = findClassModule(m => !!m['QuickAccessFooter']) as FooterClasses;
-export const basicAppDetailsClasses = findClassModule(m => !!m['AppDetailSectionList']) as BasicAppDetailsClasses;
-export const appActionButtonClasses = findClassModule(m => !!m['PlayButtonContainer']) as AppActionButtonClasses;
-export const libraryAssetImageClasses = findClassModule(m => !!m['LongTitles'] && !!m['GreyBackground']) as LibraryAssetImageClasses;
-export const gamepadLibraryClasses = findClassModule(m => !!m['GamepadLibrary']) as GamepadLibraryClasses;
-export const focusRingClasses = findClassModule(m => !!m['FocusRingRoot']) as FocusRingClasses;
+// Steam clients from late 2026 on no longer expose their CSS modules at runtime, so
+// looking them up with findClassModule finds nothing. Decky 4 (@decky/ui 5) ships the
+// class names itself; use those when the loader has them and fall back to the lookup
+// on older loaders. A missing module becomes {} so a render never throws on it.
+const loaderClasses = deckyUi as unknown as Record<string, Record<string, string> | undefined>;
+
+function classes<T>(exportName: string, filter: (m: any) => boolean): T {
+    let found: Record<string, string> | undefined = loaderClasses[exportName];
+    if (!found) {
+        try {
+            found = findClassModule(filter) as Record<string, string> | undefined;
+        } catch {
+            found = undefined;
+        }
+    }
+    return (found ?? {}) as T;
+}
+
+export const steamSpinnerClasses = classes<SteamSpinnerClasses>('steamSpinnerClasses', m => !!m['SpinnerLoaderContainer']);
+export const footerClasses = classes<FooterClasses>('footerClasses', m => !!m['QuickAccessFooter']);
+export const basicAppDetailsClasses = classes<BasicAppDetailsClasses>('basicAppDetailsSectionStylerClasses', m => !!m['AppDetailSectionList']);
+export const appActionButtonClasses = classes<AppActionButtonClasses>('appActionButtonClasses', m => !!m['PlayButtonContainer']);
+export const libraryAssetImageClasses = classes<LibraryAssetImageClasses>('libraryAssetImageClasses', m => !!m['LongTitles'] && !!m['GreyBackground']);
+export const gamepadLibraryClasses = classes<GamepadLibraryClasses>('gamepadLibraryClasses', m => !!m['GamepadLibrary']);
+export const focusRingClasses = classes<FocusRingClasses>('focusRingClasses', m => !!m['FocusRingRoot']);
+
+/**
+ * Builds a CSS rule from class names, or nothing when one of them does not exist on
+ * this client, so a renamed class drops one rule instead of writing ".undefined".
+ */
+export function cssRule(selector: (string | undefined)[], body: string): string {
+    return selector.some(part => !part) ? '' : `${selector.join('')} { ${body} }`;
+}
