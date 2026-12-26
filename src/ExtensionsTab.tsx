@@ -46,7 +46,7 @@ export const ExtensionsTab: FC = () => {
         setBusy(item.id);
         setOutput("");
         try {
-            const port = await call<[], number>("get_websocket_port");
+            const { port, token } = await call<[], { port: number; token: string }>("get_websocket_info");
             const ws = new WebSocket(`ws://localhost:${port}/ws`);
             socket.current = ws;
             ws.onmessage = async (event) => {
@@ -73,7 +73,7 @@ export const ExtensionsTab: FC = () => {
                 append("ERROR: could not reach the GameVault backend.\n");
                 setBusy(null);
             };
-            ws.onopen = () => ws.send(JSON.stringify({ action, id: item.id, profile }));
+            ws.onopen = () => ws.send(JSON.stringify({ action, id: item.id, profile, token }));
         } catch (e) {
             logger.error(e);
             append(`ERROR: ${e}\n`);

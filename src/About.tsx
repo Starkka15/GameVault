@@ -24,6 +24,7 @@ export const About: FC = () => {
     const [output, setOutput] = useState("");
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const socket = useRef<WebSocket | null>(null);
+    const socketToken = useRef("");
     const [isInstalling, setIsInstalling] = useState(false);
     const [isDownloading, setIsDownloading] = useState(false);
     const [isDeveloperMode, setIsDeveloperMode] = useState(localStorage.getItem('gv_developermode') === "true");
@@ -99,7 +100,8 @@ export const About: FC = () => {
                 resolve(existing);
                 return;
             }
-            call<[], number>("get_websocket_port").then((port) => {
+            call<[], { port: number; token: string }>("get_websocket_info").then(({ port, token }) => {
+                socketToken.current = token;
                 const address = "ws://localhost:" + port + "/ws";
                 logger.debug("Connecting to WebSocket: " + address);
                 const ws = new WebSocket(address);
@@ -116,7 +118,8 @@ export const About: FC = () => {
     const sendAction = async (payload: object, reportErr: (msg: string) => void) => {
         try {
             const ws = await connectSocket();
-            ws.send(JSON.stringify(payload));
+            // The backend drops any message that lacks this session's token.
+            ws.send(JSON.stringify({ ...payload, token: socketToken.current }));
         } catch (e) {
             const msg = "ERROR: could not reach the backend (" + String(e) + "). Try reopening this page.";
             logger.error(msg);
@@ -297,7 +300,6 @@ export const About: FC = () => {
                                                                         isUpdatingRef.current = true;
                                                                         sendAction({
                                                                             action: "self_update",
-                                                                            download_url: updateInfo.download_url,
                                                                             sudo_password: sudoPassword,
                                                                         }, (m) => setUpdateOutput((prev) => prev + m));
                                                                     }}

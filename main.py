@@ -1,8 +1,14 @@
 import asyncio
+import hashlib
+import hmac
 import os
 import json
+import re
+import secrets
 import ssl
 import sys
+import tempfile
+from urllib.parse import urlparse
 
 from aiohttp import web
 import shlex
@@ -36,8 +42,94 @@ def _make_ssl_context():
     return False
 
 
+UPDATE_REPO = "Starkka15/GameVault"
+UPDATE_ASSET_NAME = "GameVault.zip"
+
+# The Steam client page that hosts Decky's frontend. A request with no Origin
+# header does not come from a browser page, and still needs the token.
+ALLOWED_WS_ORIGINS = {"https://steamloopback.host"}
+
+_SUDO_PASSWORD_RE = re.compile(r'("sudo_password"\s*:\s*")((?:[^"\\]|\\.)*)(")')
+
+
+def scrub_logged_passwords():
+    """v1.4.3 and earlier wrote the updater's sudo password into the plugin log.
+    Blank it out of any log file still on disk."""
+    def redact(m):
+        return m.group(1) + "[redacted]" + m.group(3)
+
+    try:
+        log_dir = decky.DECKY_PLUGIN_LOG_DIR
+        for name in os.listdir(log_dir):
+            path = os.path.join(log_dir, name)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+                    text = f.read()
+                if "sudo_password" not in text:
+                    continue
+                cleaned = _SUDO_PASSWORD_RE.sub(redact, text)
+                if cleaned != text:
+                    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+                        f.write(cleaned)
+                    decky.logger.info(f"Removed a logged sudo password from {name}")
+            except Exception as e:
+                decky.logger.error(f"Could not scrub {name}: {e}")
+    except Exception as e:
+        decky.logger.error(f"Log scrub failed: {e}")
+
+
+def update_asset_url_ok(url):
+    """True only for an https release download from our own repository."""
+    try:
+        u = urlparse(url)
+    except Exception:
+        return False
+    return (
+        u.scheme == "https"
+        and u.netloc == "github.com"
+        and u.path.startswith(f"/{UPDATE_REPO}/releases/download/")
+    )
+
+
+async def fetch_latest_release():
+    """Ask GitHub for the latest release. Returns the tag, the release zip's URL
+    and its SHA-256, so the updater never has to trust a URL from the frontend."""
+    api_url = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+    async with aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(ssl=_make_ssl_context())
+    ) as session:
+        async with session.get(api_url, headers={"Accept": "application/vnd.github.v3+json"}) as response:
+            if response.status != 200:
+                raise RuntimeError(f"GitHub API returned status {response.status}")
+            release = await response.json()
+
+    download_url, sha256 = "", ""
+    for asset in release.get("assets", []):
+        if asset.get("name", "") == UPDATE_ASSET_NAME:
+            url = asset.get("browser_download_url", "")
+            if update_asset_url_ok(url):
+                download_url = url
+                digest = asset.get("digest") or ""
+                if digest.startswith("sha256:"):
+                    sha256 = digest[len("sha256:"):].lower()
+            break
+
+    return {
+        "tag": release.get("tag_name", ""),
+        "name": release.get("name", ""),
+        "body": release.get("body", ""),
+        "download_url": download_url,
+        "sha256": sha256,
+    }
+
+
 class Helper:
     websocket_port = 8765
+    # Made fresh on every plugin load and handed to our own frontend through
+    # Decky's backend call. Every WebSocket message has to carry it.
+    ws_token = secrets.token_urlsafe(32)
     action_cache = {}
     working_directory = decky.DECKY_PLUGIN_RUNTIME_DIR
     dir_size_cache = {}  # path -> (size, timestamp)
@@ -223,11 +315,10 @@ class Helper:
     @staticmethod
     async def call_script(cmd: str, *args, input_data="", app_id="", game_id=""):
         try:
-            decky.logger.info(f"call_script: {cmd} {args} {input_data}")
             encoded_args = [shlex.quote(arg) for arg in args]
             decky.logger.info(f"call_script: {cmd} {' '.join(encoded_args)}")
-            decky.logger.info(f"input_data: {input_data}")
-            decky.logger.info(f"args: {args}")
+            if Helper.verbose:
+                decky.logger.info(f"input_data: {input_data}")
             cmd = f"{cmd} {' '.join(encoded_args)}"
 
             res = await Helper.pyexec_subprocess(
@@ -277,7 +368,8 @@ class Helper:
                 decky.logger.info(f"execute_action app_id: {app_id}")
                 decky.logger.info(f"execute_action game_id: {game_id}")
 
-                decky.logger.info(f"execute_action input_data: {input_data}")
+                if Helper.verbose:
+                    decky.logger.info(f"execute_action input_data: {input_data}")
                 result = await Helper.call_script(
                     os.path.expanduser(cmd),
                     *args,
@@ -361,8 +453,9 @@ class Helper:
                 json.dump(actionSet, f)
 
     @staticmethod
-    async def perform_self_update(download_url, websocket, sudo_password=""):
-        """Download and install a plugin update, then restart Decky Loader."""
+    async def perform_self_update(download_url, expected_sha256, websocket, sudo_password=""):
+        """Download and install a plugin update, then restart Decky Loader.
+        The download has to match expected_sha256 before anything is touched."""
         import time as _time
 
         async def send(msg):
@@ -397,8 +490,9 @@ class Helper:
                 raise RuntimeError(f"sudo failed (rc={proc.returncode}): {err}")
 
         plugin_dir = decky.DECKY_PLUGIN_DIR
-        tmp_zip = "/tmp/gamevault_update.zip"
-        tmp_extract = "/tmp/gamevault_update_extract"
+        tmp_dir = tempfile.mkdtemp(prefix="gamevault_update_")
+        tmp_zip = os.path.join(tmp_dir, "update.zip")
+        tmp_extract = os.path.join(tmp_dir, "extract")
         backup_dir = f"/tmp/gamevault_backup_{int(_time.time())}"
 
         try:
@@ -425,14 +519,23 @@ class Helper:
                             await send(f"ERROR: Download failed with status {response.status}. No changes made.\n")
                             await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
                             return
+                        sha = hashlib.sha256()
                         with open(tmp_zip, "wb") as f:
                             while True:
                                 chunk = await response.content.readany()
                                 if not chunk:
                                     break
+                                sha.update(chunk)
                                 f.write(chunk)
             except Exception as e:
                 await send(f"ERROR: Download failed: {e}. No changes made.\n")
+                await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
+                return
+
+            if not hmac.compare_digest(sha.hexdigest(), expected_sha256):
+                await send("ERROR: The download does not match the checksum GitHub lists for this release. No changes made.\n")
+                decky.logger.error(f"Update checksum mismatch: got {sha.hexdigest()}, expected {expected_sha256}")
+                shutil.rmtree(tmp_dir, ignore_errors=True)
                 await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
                 return
 
@@ -501,9 +604,7 @@ class Helper:
             await send("[5/5] Update installed successfully!\n")
 
             # Cleanup temp files
-            shutil.rmtree(tmp_extract, ignore_errors=True)
-            if os.path.exists(tmp_zip):
-                os.remove(tmp_zip)
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
             await send("\n===================================\n")
             await send("  Update complete!\n")
@@ -521,16 +622,35 @@ class Helper:
                 await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
             except Exception:
                 pass
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
     @staticmethod
     async def ws_handler(request):
+        origin = request.headers.get("Origin")
+        if origin is not None and origin not in ALLOWED_WS_ORIGINS:
+            decky.logger.error(f"Rejected WebSocket connection from origin {origin}")
+            return web.Response(status=403, text="Forbidden")
+
         websocket = web.WebSocketResponse()
         await websocket.prepare(request)
 
         try:
             async for message in websocket:
-                decky.logger.info(f"ws_handler message: {message.data}")
+                if message.type != aiohttp.WSMsgType.TEXT:
+                    continue
                 data = json.loads(message.data)
+                if not isinstance(data, dict):
+                    break
+                token = data.get("token")
+                if not isinstance(token, str) or not hmac.compare_digest(
+                    token.encode(), Helper.ws_token.encode()
+                ):
+                    decky.logger.error("Rejected WebSocket message without a valid token")
+                    await websocket.close(code=4401, message=b"unauthorized")
+                    break
+                # Never log the message itself: self_update carries the sudo password.
+                decky.logger.info(f"ws_handler action: {data.get('action')}")
                 if data["action"] == "install_dependencies":
                     await Helper.pyexec_subprocess(
                         "./scripts/install_deps.sh",
@@ -552,32 +672,34 @@ class Helper:
                         stream_output=True,
                     )
                 if data["action"] == "self_update":
-                    download_url = data.get("download_url", "")
                     sudo_password = data.get("sudo_password", "")
-                    # Only allow updates from our GitHub repo (plus the upstream
-                    # ebenbruyns repo). The old Starkka15/junkstore name is no longer
-                    # trusted: it only resolves through GitHub's rename redirect.
-                    trusted = (
-                        "github.com/Starkka15/GameVault" in download_url
-                        or "github.com/ebenbruyns/junkstore" in download_url
-                    )
-                    if download_url and trusted:
-                        await Helper.perform_self_update(download_url, websocket, sudo_password)
-                    elif download_url:
-                        # Surface the rejection to the UI so the box never hangs silently.
+                    if not isinstance(sudo_password, str):
+                        sudo_password = ""
+
+                    async def refuse(msg):
+                        # Surface the problem to the UI so the box never hangs silently.
                         try:
-                            await websocket.send_str(json.dumps({"status": "open", "data": f"ERROR: refusing update from untrusted URL: {download_url}\n", "type": "stdout"}))
+                            await websocket.send_str(json.dumps({"status": "open", "data": f"ERROR: {msg}\n", "type": "stdout"}))
                             await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
                         except Exception:
                             pass
-                        decky.logger.error(f"Rejected self-update from untrusted URL: {download_url}")
+
+                    # The download address comes from GitHub's release API here in
+                    # the backend, never from the message.
+                    try:
+                        release = await fetch_latest_release()
+                    except Exception as e:
+                        decky.logger.error(f"Self-update: could not read the latest release: {e}")
+                        await refuse(f"could not read the latest release from GitHub: {e}")
+                        continue
+                    if not release["download_url"]:
+                        await refuse(f"the latest release has no {UPDATE_ASSET_NAME} to install.")
+                    elif not release["sha256"]:
+                        await refuse("GitHub lists no checksum for this release, so it cannot be verified. Install it by hand from the releases page.")
                     else:
-                        # No URL at all — don't leave the UI spinning.
-                        try:
-                            await websocket.send_str(json.dumps({"status": "open", "data": "ERROR: no download URL provided.\n", "type": "stdout"}))
-                            await websocket.send_str(json.dumps({"status": "closed", "data": ""}))
-                        except Exception:
-                            pass
+                        await Helper.perform_self_update(
+                            release["download_url"], release["sha256"], websocket, sudo_password
+                        )
 
         except Exception as e:
             decky.logger.error(f"Error in ws_handler: {e}")
@@ -607,7 +729,7 @@ class Helper:
                     # Helper.runner.setup()
                     Helper.app = web.Application()
                     Helper.app.router.add_get("/ws", Helper.ws_handler)
-                    Helper.runner = web.AppRunner(Helper.app)
+                    Helper.runner = web.AppRunner(Helper.app, access_log=None)
                     await Helper.runner.setup()
                     Helper.site = web.TCPSite(Helper.runner, "localhost", port)
 
@@ -706,6 +828,7 @@ class Helper:
 class Plugin:
     async def _main(self):
         decky.logger.info("GameVault starting up...")
+        scrub_logged_passwords()
         try:
             Helper.action_cache = {}
             if os.path.exists(
@@ -833,6 +956,10 @@ class Plugin:
     async def get_websocket_port(self):
         return Helper.websocket_port
 
+    async def get_websocket_info(self):
+        """Port and session token for the plugin's own WebSocket."""
+        return {"port": Helper.websocket_port, "token": Helper.ws_token}
+
     async def get_plugin_version(self):
         try:
             pkg_path = os.path.join(decky.DECKY_PLUGIN_DIR, "package.json")
@@ -850,19 +977,8 @@ class Plugin:
                 data = json.load(f)
             current_version = data.get("version", "0.0.0")
 
-            api_url = "https://api.github.com/repos/Starkka15/GameVault/releases/latest"
-            async with aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(ssl=_make_ssl_context())
-            ) as session:
-                async with session.get(api_url, headers={"Accept": "application/vnd.github.v3+json"}) as response:
-                    if response.status != 200:
-                        return {
-                            "Type": "Error",
-                            "Content": {"Message": f"GitHub API returned status {response.status}"},
-                        }
-                    release = await response.json()
-
-            latest_tag = release.get("tag_name", "")
+            release = await fetch_latest_release()
+            latest_tag = release["tag"]
             latest_version = latest_tag.lstrip("v")
 
             def version_tuple(v):
@@ -879,22 +995,15 @@ class Plugin:
             cv = version_tuple(current_version)
             update_available = bool(lv and cv and lv > cv)
 
-            # Find the built GameVault.zip release asset (not the source zipball)
-            download_url = ""
-            for asset in release.get("assets", []):
-                if asset.get("name", "").endswith(".zip"):
-                    download_url = asset.get("browser_download_url", "")
-                    break
-
             return {
                 "Type": "UpdateCheck",
                 "Content": {
                     "current_version": current_version,
                     "latest_version": latest_version,
                     "update_available": update_available,
-                    "download_url": download_url,
-                    "release_name": release.get("name", ""),
-                    "release_body": release.get("body", ""),
+                    "download_url": release["download_url"],
+                    "release_name": release["name"],
+                    "release_body": release["body"],
                 },
             }
         except Exception as e:
